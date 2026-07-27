@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>MMC Onboarding — Step 1: Plain Wizard</title>
+<style>
+  /* Step 3b — same structure as before, just dressed up. Nothing in the HTML/JS
+     below changed to get here; only CSS + one progress-bar element were added. */
+
+  * { box-sizing: border-box; }
+
+  body {
+    font-family: -apple-system, "Segoe UI", Arial, sans-serif;
+    background: #f4f3f8;
+    color: #1a1a2e;
+    max-width: 480px;
+    margin: 60px auto;
+    padding: 0 20px;
+  }
+
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .subtitle { color: #6b6b7a; font-size: 14px; margin-bottom: 24px; }
+
+  /* Progress bar: width is set by JS as a percentage based on currentIndex */
+  .progress-track {
+    height: 6px;
+    background: #e2dff0;
+    border-radius: 3px;
+    margin-bottom: 32px;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: #6b4ea0;
+    border-radius: 3px;
+    width: 20%; /* JS overwrites this */
+    transition: width 0.3s ease;
+  }
+
+  /* The "card" the current question sits in */
+  .card {
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 32px 28px;
+    box-shadow: 0 8px 24px rgba(107, 78, 160, 0.08);
+  }
+
+  .question { display: none; animation: fadeIn 0.25s ease; }
+  .question.active { display: block; }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  label {
+    display: block;
+    margin-bottom: 12px;
+    font-weight: 600;
+    font-size: 17px;
+  }
+
+  input, select, textarea {
+    width: 100%;
+    padding: 12px 14px;
+    margin-bottom: 4px;
+    border: 1px solid #d8d5e6;
+    border-radius: 8px;
+    font-size: 15px;
+    font-family: inherit;
+    background: #fbfaff;
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: #6b4ea0;
+    background: #ffffff;
+  }
+
+  .nav-row {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 28px;
+  }
+
+  button {
+    padding: 11px 22px;
+    border: none;
+    border-radius: 8px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #backBtn {
+    background: transparent;
+    color: #6b6b7a;
+  }
+  #backBtn:disabled {
+    visibility: hidden; /* keeps layout stable instead of jumping when Back disappears */
+  }
+  #nextBtn {
+    background: #6b4ea0;
+    color: #ffffff;
+  }
+  #nextBtn:hover { background: #5a3f8a; }
+
+  #summary {
+    white-space: pre-wrap;
+    background: #f7f5fc;
+    border: 1px solid #e0d9f5;
+    border-radius: 8px;
+    padding: 16px;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+</style>
+</head>
+<body>
+
+<h1>Welcome to Mentor Me Collective</h1>
+<p class="subtitle">Let's get you set up with your team — takes about 2 minutes.</p>
+
+<div class="progress-track">
+  <div class="progress-fill" id="progressFill"></div>
+</div>
+
+<!--
+  Each question is its own <div class="question">.
+  Only ONE has the "active" class at a time — that's what makes it look
+  like a wizard instead of one long form. CSS just hides the rest.
+  They're all wrapped in .card so they share the same white panel.
+-->
+<div class="card">
+
+<div class="question active" data-index="0">
+  <label for="name">What's your name?</label>
+  <input type="text" id="name">
+</div>
+
+<div class="question" data-index="1">
+  <label for="track">Which track are you finishing?</label>
+  <select id="track">
+    <option value="">-- Select --</option>
+    <option value="Google">Google</option>
+    <option value="Cybersecurity">Cybersecurity</option>
+    <option value="Data Analytics">Data Analytics</option>
+    <option value="UX">UX</option>
+    <option value="Software Engineering">Software Engineering</option>
+  </select>
+</div>
+
+<div class="question" data-index="2">
+  <label for="passions">What are you passionate about? (a few words is fine)</label>
+  <textarea id="passions" rows="3"></textarea>
+</div>
+
+<div class="question" data-index="3">
+  <label for="availability">How many hours a week can you commit?</label>
+  <input type="number" id="availability" min="1" max="40">
+</div>
+
+<div class="question" data-index="4">
+  <h3>Review your answers</h3>
+  <div id="summary"></div>
+</div>
+
+<div class="nav-row">
+  <button id="backBtn" onclick="goBack()">Back</button>
+  <button id="nextBtn" onclick="goNext()">Next</button>
+</div>
+
+</div><!-- /.card -->
+
+<script>
+  // The whole "wizard" is just: track which index is current, show that one, hide the rest.
+  const questions = document.querySelectorAll(".question");
+  const totalQuestions = questions.length;
+  let currentIndex = 0;
+
+  function showQuestion(index) {
+    questions.forEach(function (q) {
+      // Compare the div's data-index to the current step, toggle the "active" class
+      q.classList.toggle("active", Number(q.dataset.index) === index);
+    });
+
+    // Disable "Back" on the first question, relabel "Next" as "Submit" on the last
+    document.getElementById("backBtn").disabled = (index === 0);
+    document.getElementById("nextBtn").textContent = (index === totalQuestions - 1) ? "Submit" : "Next";
+
+    // Progress bar: (current step + 1) / total, as a percentage
+    var percent = ((index + 1) / totalQuestions) * 100;
+    document.getElementById("progressFill").style.width = percent + "%";
+
+    // On the review step, build a plain-text summary from whatever was typed so far
+    if (index === totalQuestions - 1) {
+      document.getElementById("summary").textContent =
+        "Name: "         + document.getElementById("name").value + "\n" +
+        "Track: "        + document.getElementById("track").value + "\n" +
+        "Passions: "     + document.getElementById("passions").value + "\n" +
+        "Availability: " + document.getElementById("availability").value + " hrs/week";
+    }
+  }
+
+  function goNext() {
+    if (currentIndex === totalQuestions - 1) {
+      submitProfile();
+      return;
+    }
+    currentIndex++;
+    showQuestion(currentIndex);
+  }
+
+  function goBack() {
+    if (currentIndex === 0) return;
+    currentIndex--;
+    showQuestion(currentIndex);
+  }
+
+  function submitProfile() {
+    // Read every field into one object matching what doPost(e) expects
+    const profile = {
+      name: document.getElementById("name").value,
+      track: document.getElementById("track").value,
+      passions: document.getElementById("passions").value,
+      availability: document.getElementById("availability").value
+    };
+
+    console.log("Profile ready to send:", profile);
+
+    // Real network call to the deployed Apps Script Web App.
+    // IMPORTANT: replace the URL below with the actual deployment URL
+    // from Deploy > Manage deployments — not the placeholder string.
+    fetch("https://script.google.com/macros/s/AKfycbwg7tKQLdfXhFGY2tIRx8QdiHqT5v0_zBxCGRUoBZ_iA6F0YDQ87OnIO4KkGhfaXnn7/exec", {
+      method: "POST",
+      body: JSON.stringify(profile)
+    })
+      .then(function (response) { return response.json(); })
+      .then(function (result) {
+        console.log("Server responded:", result);
+        showConfirmation(result.success);
+      })
+      .catch(function (err) {
+        console.error("Submit failed:", err);
+        showConfirmation(false);
+      });
+  }
+
+  function showConfirmation(success) {
+    // alert() is blocked inside Google Sites' sandboxed iframe (no
+    // 'allow-modals'), so the confirmation has to render on the page
+    // itself instead of a popup.
+    var summary = document.getElementById("summary");
+    summary.textContent = success
+      ? "✓ Submitted! You're all set — welcome to MMC."
+      : "Something went wrong submitting your profile. Please try again.";
+  }
+
+  // Initial render
+  showQuestion(currentIndex);
+</script>
+
+</body>
+</html>
