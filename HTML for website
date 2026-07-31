@@ -1,262 +1,281 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<title>MMC Onboarding — Step 1: Plain Wizard</title>
-<style>
-  /* Step 3b — same structure as before, just dressed up. Nothing in the HTML/JS
-     below changed to get here; only CSS + one progress-bar element were added. */
-
-  * { box-sizing: border-box; }
-
-  body {
-    font-family: -apple-system, "Segoe UI", Arial, sans-serif;
-    background: #f4f3f8;
-    color: #1a1a2e;
-    max-width: 480px;
-    margin: 60px auto;
-    padding: 0 20px;
+/**
+ * ============================================================================
+ * CONFIG — matched to the REAL Sheet3 schema, confirmed by screenshot
+ * ============================================================================
+ */
+const APPLICANTS_TAB    = "Sheet3";  
+const MATCH_RESULTS_TAB = "Match Results";
+const COL_TIMESTAMP      = 1; // A
+const COL_NAME           = 2; // B — "Full Name"
+const COL_EMAIL          = 3; // C
+const COL_TRACK          = 4; // D — "Technical Track"
+const COL_IMPACT_FOCUS   = 5; // E
+const COL_WORKING_STYLE  = 6; // F
+const COL_CURIOSITIES    = 7; // G
+const COL_WEEKLY_HOURS   = 8; // H
+const COL_IS_MATCHED     = 9; // I  
+/**
+ * ============================================================================
+ * ONE-TIME SETUP: store the NVIDIA key properly
+ * ============================================================================
+ */
+function setNvidiaApiKeyOnce() {
+  PropertiesService.getScriptProperties().setProperty("NVIDIA_API_KEY", "");
+  Logger.log("Key stored. Now delete the real key out of this function's source.");
+}
+/**
+ * ============================================================================
+ * WEBHOOK ENDPOINT
+ * ============================================================================
+ */
+function doPost(e) {
+  try {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(APPLICANTS_TAB);
+    if (!sheet) {
+      return ContentService.createTextOutput("Error: " + APPLICANTS_TAB + " tab not found").setMimeType(ContentService.MimeType.TEXT);
+    }
+    var data = {};
+    if (e && e.postData && e.postData.contents) {
+      try {
+        data = JSON.parse(e.postData.contents);
+      } catch (jsonErr) {
+        data = e.parameter || {};
+      }
+    } else if (e && e.parameter) {
+      data = e.parameter;
+    }
+    sheet.appendRow([
+      new Date(),                              // Col A: Timestamp
+      String(data.fullName || data.name || ""), // Col B: Full Name
+      String(data.email || ""),                 // Col C: Email Address
+      String(data.track || ""),                 // Col D: Technical Track
+      String(data.impactFocus || ""),           // Col E: Impact Focus
+      String(data.workingStyle || ""),          // Col F: Working Style
+      String(data.curiosityTopic || ""),        // Col G: Curiosities & Projects
+      String(data.commitmentHours || "0"),      // Col H: Weekly Hours
+      false                                      // Col I: is_matched
+    ]);
+    return ContentService.createTextOutput("Success").setMimeType(ContentService.MimeType.TEXT);
+  } catch (err) {
+    return ContentService.createTextOutput("Error: " + err.toString()).setMimeType(ContentService.MimeType.TEXT);
   }
-
-  h1 { font-size: 20px; margin-bottom: 4px; }
-  .subtitle { color: #6b6b7a; font-size: 14px; margin-bottom: 24px; }
-
-  /* Progress bar: width is set by JS as a percentage based on currentIndex */
-  .progress-track {
-    height: 6px;
-    background: #e2dff0;
-    border-radius: 3px;
-    margin-bottom: 32px;
-    overflow: hidden;
+}
+/**
+ * ============================================================================
+ * MAIN EXECUTION FUNCTION
+ * ============================================================================
+ */
+function runMatchmakingAndWriteToSheet() {
+  var apiKey = PropertiesService.getScriptProperties().getProperty("NVIDIA_API_KEY");
+  if (!apiKey) {
+    Logger.log("🔴 No API key found. Run setNvidiaApiKeyOnce() first.");
+    return;
   }
-  .progress-fill {
-    height: 100%;
-    background: #6b4ea0;
-    border-radius: 3px;
-    width: 20%; /* JS overwrites this */
-    transition: width 0.3s ease;
+  var url = "https://integrate.api.nvidia.com/v1/chat/completions";
+  var candidates = getUnmatchedApplicants();
+  if (!candidates || candidates.length === 0) {
+    Logger.log("⚠️ No unmatched candidates found.");
+    return;
   }
-
-  /* The "card" the current question sits in */
-  .card {
-    background: #ffffff;
-    border-radius: 14px;
-    padding: 32px 28px;
-    box-shadow: 0 8px 24px rgba(107, 78, 160, 0.08);
+  Logger.log("Found " + candidates.length + " unmatched candidates. Sending request to NVIDIA AI...");
+  var systemPrompt =
+    "You are an expert matchmaking engine for an incubator program.\n" +
+    "Assign each applicant to EXACTLY ONE of the following teams based on alignment with their Technical Track, Impact Focus, Working Style, and Curiosities:\n\n" +
+    "AVAILABLE TEAMS:\n" +
+    "1. Team Substance (Meets Wednesdays, 1:00 PM - 2:00 PM)\n" +
+    "2. Team Justice (Meets Fridays, 3:00 PM - 4:00 PM)\n" +
+    "3. Team Elevate (Meets Mondays and Thursdays, 3:00 PM - 4:00 PM)\n" +
+    "4. Team Discover (Meets Mondays and Thursdays, 1:00 PM - 2:00 PM)\n\n" +
+    "STRICT MATCHING CONSTRAINTS:\n" +
+    "- TEAM CAP: Enforce a MAXIMUM of 5 members per team.\n" +
+    "- TEAM UN SDG: Identify the shared UN SDG / core problem statement among each team's members and assign that as the team's overarching SDG.\n" +
+    "- Balance tracks, impact focus, and working styles across teams.\n\n" +
+    "OUTPUT FORMAT REQUIREMENT:\n" +
+    "Respond ONLY with a valid JSON array of objects with keys 'id', 'name', 'team_name', and 'assigned_team_sdg'. No markdown, no extra text.\n" +
+    "Example: [{\"id\": \"...\", \"name\": \"Alex Morgan\", \"team_name\": \"Team Substance\", \"assigned_team_sdg\": \"SDG 13: Climate Action\"}]";
+  var userPrompt = "Match these candidates to the teams listed above:\n" + JSON.stringify(candidates, null, 2);
+  var payload = {
+    "model": "meta/llama-3.1-8b-instruct",
+    "messages": [
+      { "role": "system", "content": systemPrompt },
+      { "role": "user", "content": userPrompt }
+    ],
+    "temperature": 0.1
+  };
+  var options = {
+    "method": "post",
+    "contentType": "application/json",
+    "headers": { "Authorization": "Bearer " + apiKey },
+    "payload": JSON.stringify(payload),
+    "muteHttpExceptions": true
+  };
+  try {
+    var response = UrlFetchApp.fetch(url, options);
+    var json = JSON.parse(response.getContentText());
+    if (json.choices && json.choices.length > 0) {
+      var rawOutput = json.choices[0].message.content;
+      var cleanJson = rawOutput.replace(/```json/g, "").replace(/```/g, "").trim();
+      var assignments = JSON.parse(cleanJson);
+      writeTeamsToSheet(assignments);
+      markCandidatesAsMatched(assignments);
+    } else {
+      Logger.log("🔴 NVIDIA API Error: " + response.getContentText());
+    }
+  } catch (err) {
+    Logger.log("🔴 Processing error: " + err.toString());
   }
-
-  .question { display: none; animation: fadeIn 0.25s ease; }
-  .question.active { display: block; }
-
-  @keyframes fadeIn {
-    from { opacity: 0; transform: translateY(6px); }
-    to   { opacity: 1; transform: translateY(0); }
+}
+/**
+ * ============================================================================
+ * HELPER: FETCH CANDIDATES — filtered to unmatched, real column positions,
+ * ID derived from Timestamp since there's no separate ID column in Sheet3.
+ * ============================================================================
+ */
+function getUnmatchedApplicants() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(APPLICANTS_TAB);
+  if (!sheet) {
+    Logger.log("🔴 " + APPLICANTS_TAB + " tab not found.");
+    return [];
   }
-
-  label {
-    display: block;
-    margin-bottom: 12px;
-    font-weight: 600;
-    font-size: 17px;
-  }
-
-  input, select, textarea {
-    width: 100%;
-    padding: 12px 14px;
-    margin-bottom: 4px;
-    border: 1px solid #d8d5e6;
-    border-radius: 8px;
-    font-size: 15px;
-    font-family: inherit;
-    background: #fbfaff;
-  }
-  input:focus, select:focus, textarea:focus {
-    outline: none;
-    border-color: #6b4ea0;
-    background: #ffffff;
-  }
-
-  .nav-row {
-    display: flex;
-    justify-content: space-between;
-    margin-top: 28px;
-  }
-
-  button {
-    padding: 11px 22px;
-    border: none;
-    border-radius: 8px;
-    font-size: 15px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  #backBtn {
-    background: transparent;
-    color: #6b6b7a;
-  }
-  #backBtn:disabled {
-    visibility: hidden; /* keeps layout stable instead of jumping when Back disappears */
-  }
-  #nextBtn {
-    background: #6b4ea0;
-    color: #ffffff;
-  }
-  #nextBtn:hover { background: #5a3f8a; }
-
-  #summary {
-    white-space: pre-wrap;
-    background: #f7f5fc;
-    border: 1px solid #e0d9f5;
-    border-radius: 8px;
-    padding: 16px;
-    font-size: 14px;
-    line-height: 1.6;
-  }
-</style>
-</head>
-<body>
-
-<h1>Welcome to Mentor Me Collective</h1>
-<p class="subtitle">Let's get you set up with your team — takes about 2 minutes.</p>
-
-<div class="progress-track">
-  <div class="progress-fill" id="progressFill"></div>
-</div>
-
-<!--
-  Each question is its own <div class="question">.
-  Only ONE has the "active" class at a time — that's what makes it look
-  like a wizard instead of one long form. CSS just hides the rest.
-  They're all wrapped in .card so they share the same white panel.
--->
-<div class="card">
-
-<div class="question active" data-index="0">
-  <label for="name">What's your name?</label>
-  <input type="text" id="name">
-</div>
-
-<div class="question" data-index="1">
-  <label for="track">Which track are you finishing?</label>
-  <select id="track">
-    <option value="">-- Select --</option>
-    <option value="Google">Google</option>
-    <option value="Cybersecurity">Cybersecurity</option>
-    <option value="Data Analytics">Data Analytics</option>
-    <option value="UX">UX</option>
-    <option value="Software Engineering">Software Engineering</option>
-  </select>
-</div>
-
-<div class="question" data-index="2">
-  <label for="passions">What are you passionate about? (a few words is fine)</label>
-  <textarea id="passions" rows="3"></textarea>
-</div>
-
-<div class="question" data-index="3">
-  <label for="availability">How many hours a week can you commit?</label>
-  <input type="number" id="availability" min="1" max="40">
-</div>
-
-<div class="question" data-index="4">
-  <h3>Review your answers</h3>
-  <div id="summary"></div>
-</div>
-
-<div class="nav-row">
-  <button id="backBtn" onclick="goBack()">Back</button>
-  <button id="nextBtn" onclick="goNext()">Next</button>
-</div>
-
-</div><!-- /.card -->
-
-<script>
-  // The whole "wizard" is just: track which index is current, show that one, hide the rest.
-  const questions = document.querySelectorAll(".question");
-  const totalQuestions = questions.length;
-  let currentIndex = 0;
-
-  function showQuestion(index) {
-    questions.forEach(function (q) {
-      // Compare the div's data-index to the current step, toggle the "active" class
-      q.classList.toggle("active", Number(q.dataset.index) === index);
+  var data = sheet.getDataRange().getValues();
+  if (data.length <= 1) return [];
+  var candidates = [];
+  for (var i = 1; i < data.length; i++) {
+    var row = data[i];
+    var timestamp    = row[COL_TIMESTAMP - 1];
+    var name         = row[COL_NAME - 1];
+    var track        = row[COL_TRACK - 1];
+    var impactFocus  = row[COL_IMPACT_FOCUS - 1];
+    var workingStyle = row[COL_WORKING_STYLE - 1];
+    var curiosities  = row[COL_CURIOSITIES - 1];
+    var isMatched    = row[COL_IS_MATCHED - 1];
+    if (isMatched === true || String(isMatched).toLowerCase() === "true") continue;
+    if (!name) continue; // skip blank rows
+    // Use the row's Timestamp as a stable unique ID — Sheet3 has no
+    // dedicated ID column, so this is what markCandidatesAsMatched()
+    // uses to find its way back to the right row.
+    var idValue = (timestamp instanceof Date) ? timestamp.toISOString() : String(timestamp);
+    candidates.push({
+      "id": idValue,
+      "name": name,
+      "track": track,
+      "impact_focus": impactFocus,
+      "working_style": workingStyle,
+      "curiosities": curiosities
     });
-
-    // Disable "Back" on the first question, relabel "Next" as "Submit" on the last
-    document.getElementById("backBtn").disabled = (index === 0);
-    document.getElementById("nextBtn").textContent = (index === totalQuestions - 1) ? "Submit" : "Next";
-
-    // Progress bar: (current step + 1) / total, as a percentage
-    var percent = ((index + 1) / totalQuestions) * 100;
-    document.getElementById("progressFill").style.width = percent + "%";
-
-    // On the review step, build a plain-text summary from whatever was typed so far
-    if (index === totalQuestions - 1) {
-      document.getElementById("summary").textContent =
-        "Name: "         + document.getElementById("name").value + "\n" +
-        "Track: "        + document.getElementById("track").value + "\n" +
-        "Passions: "     + document.getElementById("passions").value + "\n" +
-        "Availability: " + document.getElementById("availability").value + " hrs/week";
+  }
+  return candidates;
+}
+/**
+ * ============================================================================
+ * HELPER: WRITE TO 'MATCH RESULTS' TAB (unchanged)
+ * ============================================================================
+ */
+function writeTeamsToSheet(assignments) {
+  if (!assignments || !Array.isArray(assignments) || assignments.length === 0) {
+    Logger.log("⚠️ No valid assignments to write.");
+    return;
+  }
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var targetSheet = ss.getSheetByName(MATCH_RESULTS_TAB);
+  if (!targetSheet) {
+    setupMatchResultsLayout();
+    targetSheet = ss.getSheetByName(MATCH_RESULTS_TAB);
+  }
+  var timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm");
+  var rowsToAdd = [];
+  assignments.forEach(function(item) {
+    if (item && item.id) {
+      rowsToAdd.push([
+        item.id,
+        item.name || "N/A",
+        item.team_name || "Unassigned",
+        item.assigned_team_sdg || "General Focus",
+        timestamp
+      ]);
+    }
+  });
+  if (rowsToAdd.length > 0) {
+    var startRow = targetSheet.getLastRow() + 1;
+    var targetRange = targetSheet.getRange(startRow, 1, rowsToAdd.length, 5);
+    targetRange.setValues(rowsToAdd);
+    targetRange.setHorizontalAlignment("center").setVerticalAlignment("middle");
+    targetRange.setFontSize(10);
+    Logger.log("✅ Placed " + rowsToAdd.length + " candidates in 'Match Results'.");
+  }
+}
+/**
+ * ============================================================================
+ * HELPER: MARK SOURCE ROWS AS MATCHED — now writes to COL_IS_MATCHED (I),
+ * matched by the same Timestamp-based ID used in getUnmatchedApplicants().
+ * ============================================================================
+ */
+function markCandidatesAsMatched(assignments) {
+  if (!assignments || !Array.isArray(assignments) || assignments.length === 0) return;
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(APPLICANTS_TAB);
+  if (!sheet) {
+    Logger.log("🔴 " + APPLICANTS_TAB + " tab not found — could not mark candidates as matched.");
+    return;
+  }
+  var data = sheet.getDataRange().getValues();
+  var matchedIds = assignments.map(function(a) { return String(a.id); });
+  var updatedCount = 0;
+  for (var i = 1; i < data.length; i++) {
+    var rowTimestamp = data[i][COL_TIMESTAMP - 1];
+    var rowId = (rowTimestamp instanceof Date) ? rowTimestamp.toISOString() : String(rowTimestamp);
+    if (matchedIds.indexOf(rowId) !== -1) {
+      sheet.getRange(i + 1, COL_IS_MATCHED).setValue(true); // writes to column I, not F
+      updatedCount++;
     }
   }
-
-  function goNext() {
-    if (currentIndex === totalQuestions - 1) {
-      submitProfile();
-      return;
+  Logger.log("Marked " + updatedCount + " candidate(s) as matched in " + APPLICANTS_TAB + " (column I).");
+}
+/**
+ * ============================================================================
+ * HELPER: ORANGE & WHITE TAB LAYOUT SETUP (unchanged)
+ * ============================================================================
+ */
+function setupMatchResultsLayout() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(MATCH_RESULTS_TAB);
+  if (!sheet) sheet = ss.insertSheet(MATCH_RESULTS_TAB);
+  sheet.clear();
+  var headers = [["Candidate ID", "Candidate Name", "Assigned Group / Team", "Team UN SDG Focus", "Match Date"]];
+  var headerRange = sheet.getRange(1, 1, 1, 5);
+  headerRange.setValues(headers);
+  headerRange.setBackground("#D9381E").setFontColor("#FFFFFF").setFontWeight("bold")
+    .setFontSize(11).setHorizontalAlignment("center").setVerticalAlignment("middle");
+  sheet.setRowHeight(1, 40);
+  sheet.setColumnWidth(1, 130);
+  sheet.setColumnWidth(2, 200);
+  sheet.setColumnWidth(3, 220);
+  sheet.setColumnWidth(4, 250);
+  sheet.setColumnWidth(5, 160);
+  sheet.getRange("A:E").setHorizontalAlignment("center").setVerticalAlignment("middle");
+  sheet.setFrozenRows(1);
+  var existingBandings = sheet.getBandings();
+  existingBandings.forEach(function(b) { b.remove(); });
+  sheet.getRange(1, 1, 100, 5).applyRowBanding(SpreadsheetApp.BandingTheme.ORANGE, true, false);
+}
+/**
+ * ============================================================================
+ * ONE-TIME CLEANUP: manually mark Jordan Lee, Taylor Smith, Alex Rivera
+ * as matched, since they were already matched (multiple times) before this
+ * fix existed. Run this ONCE, then never again — future matches are
+ * handled automatically by markCandidatesAsMatched().
+ * ============================================================================
+ */
+function manuallyMarkAlreadyMatchedCandidates() {
+  var namesAlreadyMatched = ["Jordan Lee", "Taylor Smith", "Alex Rivera"];
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(APPLICANTS_TAB);
+  var data = sheet.getDataRange().getValues();
+  var count = 0;
+  for (var i = 1; i < data.length; i++) {
+    var name = data[i][COL_NAME - 1];
+    if (namesAlreadyMatched.indexOf(name) !== -1) {
+      sheet.getRange(i + 1, COL_IS_MATCHED).setValue(true);
+      count++;
     }
-    currentIndex++;
-    showQuestion(currentIndex);
   }
-
-  function goBack() {
-    if (currentIndex === 0) return;
-    currentIndex--;
-    showQuestion(currentIndex);
-  }
-
-  function submitProfile() {
-    // Read every field into one object matching what doPost(e) expects
-    const profile = {
-      name: document.getElementById("name").value,
-      track: document.getElementById("track").value,
-      passions: document.getElementById("passions").value,
-      availability: document.getElementById("availability").value
-    };
-
-    console.log("Profile ready to send:", profile);
-
-    // Real network call to the deployed Apps Script Web App.
-    // IMPORTANT: replace the URL below with the actual deployment URL
-    // from Deploy > Manage deployments — not the placeholder string.
-    fetch("https://script.google.com/macros/s/AKfycbwg7tKQLdfXhFGY2tIRx8QdiHqT5v0_zBxCGRUoBZ_iA6F0YDQ87OnIO4KkGhfaXnn7/exec", {
-      method: "POST",
-      body: JSON.stringify(profile)
-    })
-      .then(function (response) { return response.json(); })
-      .then(function (result) {
-        console.log("Server responded:", result);
-        showConfirmation(result.success);
-      })
-      .catch(function (err) {
-        console.error("Submit failed:", err);
-        showConfirmation(false);
-      });
-  }
-
-  function showConfirmation(success) {
-    // alert() is blocked inside Google Sites' sandboxed iframe (no
-    // 'allow-modals'), so the confirmation has to render on the page
-    // itself instead of a popup.
-    var summary = document.getElementById("summary");
-    summary.textContent = success
-      ? "✓ Submitted! You're all set — welcome to MMC."
-      : "Something went wrong submitting your profile. Please try again.";
-  }
-
-  // Initial render
-  showQuestion(currentIndex);
-</script>
-
-</body>
-</html>
+  Logger.log("Manually marked " + count + " already-matched rows.");
+}
